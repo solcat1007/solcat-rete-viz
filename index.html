@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SOLCAT Rete Viz · Rete 网络模式匹配与增量推理编译实验室</title>
+  <meta name="description" content="可视化 Charles Forgy Rete 算法编译过程：Alpha 记忆节点共享、Beta 连接部分匹配 Token 流转、增量事实断言与撤回，以及与朴素线性扫描的计算量对比。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f7f4ee;
+      --surface: #fdfbf7;
+      --raised: #efe9df;
+      --border: rgba(31, 27, 22, 0.09);
+      --border-strong: rgba(31, 27, 22, 0.18);
+      --text: #1f1b16;
+      --text-sec: #5e554a;
+      --text-muted: #7b7266;
+      --accent: #b45309;
+      --accent-soft: rgba(180, 83, 9, 0.12);
+      --ok: #15803d;
+      --ok-soft: rgba(21, 128, 61, 0.12);
+      --blue: #1d4ed8;
+      --blue-soft: rgba(29, 78, 216, 0.11);
+      --font-sans: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      --font-mono: "JetBrains Mono", "Cascadia Mono", "Consolas", monospace;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    [data-theme="dark"] {
+      --bg: #141415;
+      --surface: #19191b;
+      --raised: #232325;
+      --border: rgba(237, 237, 237, 0.08);
+      --border-strong: rgba(237, 237, 237, 0.18);
+      --text: #ededed;
+      --text-sec: #a1a1a6;
+      --text-muted: #85858b;
+      --accent: #f59e0b;
+      --accent-soft: rgba(245, 158, 11, 0.15);
+      --ok: #4cc38a;
+      --ok-soft: rgba(76, 195, 138, 0.15);
+      --blue: #60a5fa;
+      --blue-soft: rgba(96, 165, 250, 0.15);
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.6;
+      line-break: strict;
+    }
+    a { color: inherit; text-decoration: none; }
+    button { font-family: inherit; font-size: inherit; color: inherit; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+    .topbar {
+      height: 56px;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; }
+    .brand-sub { font-weight: 400; font-size: 13px; color: var(--text-muted); padding-left: 10px; border-left: 1px solid var(--border-strong); }
+    .bar-actions { display: flex; align-items: center; gap: 8px; }
+    .btn {
+      height: 34px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .btn:hover { background: var(--raised); }
+
+    .page {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .m-card {
+      padding: 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+    }
+    .m-lbl { font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
+    .m-val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 500; line-height: 1.1; }
+
+    .main-grid {
+      display: grid;
+      grid-template-columns: 320px minmax(0, 1fr);
+      gap: 20px;
+      align-items: start;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .panel-head {
+      padding: 12px 16px;
+      background: var(--raised);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .panel-title { font-weight: 700; font-size: 14px; }
+
+    .wme-list {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .wme-btn {
+      width: 100%;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background-color 140ms var(--ease), border-color 140ms var(--ease);
+    }
+    .wme-btn:hover { border-color: var(--border-strong); }
+    .wme-btn.is-on {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      font-weight: 500;
+    }
+    .wme-state {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .wme-btn.is-on .wme-state { color: var(--accent); }
+
+    .svg-box {
+      padding: 16px;
+      overflow-x: auto;
+    }
+    .rete-svg {
+      width: 100%;
+      min-width: 820px;
+      height: auto;
+      display: block;
+    }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 20px;
+    }
+    .agenda-body, .log-body {
+      padding: 16px;
+      min-height: 156px;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+    .agenda-item {
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--ok);
+      background: var(--ok-soft);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .log-list {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-sec);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    @media (max-width: 1024px) {
+      .main-grid, .bottom-grid { grid-template-columns: 1fr; }
+      .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .brand-sub { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>SOLCAT Rete Viz</span>
+      <span class="brand-sub">Charles Forgy Rete 网络编译器与增量 Token 流转实验室</span>
+    </div>
+    <div class="bar-actions">
+      <a class="btn" href="https://solcat1007.github.io/">返回总门户</a>
+      <a class="btn" href="https://github.com/solcat1007/solcat-rete-viz" target="_blank" rel="noopener">GitHub 源码</a>
+      <button type="button" class="btn" id="theme-btn">切换主题</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="metrics">
+      <div class="m-card">
+        <div class="m-lbl">原始条件数 → 共享 α 节点</div>
+        <div class="m-val" id="m-alpha">13 → 8</div>
+      </div>
+      <div class="m-card">
+        <div class="m-lbl">共享 β 连接节点</div>
+        <div class="m-val" id="m-beta">8</div>
+      </div>
+      <div class="m-card">
+        <div class="m-lbl">Rete 增量条件比较次数</div>
+        <div class="m-val" style="color:var(--ok)" id="m-rete-eval">0</div>
+      </div>
+      <div class="m-card">
+        <div class="m-lbl">同等操作朴素全扫比较次数</div>
+        <div class="m-val" id="m-naive-eval">0</div>
+      </div>
+      <div class="m-card">
+        <div class="m-lbl">当前冲突集激活规则 (Agenda)</div>
+        <div class="m-val" style="color:var(--accent)" id="m-agenda">0</div>
+      </div>
+    </section>
+
+    <div class="main-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">工作记忆 (WME 增量断言 / 撤回)</span>
+          <button type="button" class="btn" id="reset-btn" style="height:28px;font-size:12px;">清空重置</button>
+        </div>
+        <div class="wme-list" id="wme-controls"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">编译后的 Rete 有向无环记忆网（高亮节点表示缓存了活跃 WME 或部分匹配 Token）</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted);">ROOT → α-MEMORY → β-JOIN → TERMINAL</span>
+        </div>
+        <div class="svg-box" id="rete-canvas"></div>
+      </section>
+    </div>
+
+    <div class="bottom-grid">
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">活跃冲突集议程 (Conflict-Set Agenda)</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted);">按优先级与 CF 排序</span>
+        </div>
+        <div class="agenda-body" id="agenda-box"></div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <span class="panel-title">增量传播事件日志（断言 / 撤回无需重扫无关分支）</span>
+          <span class="mono" style="font-size:12px;color:var(--text-muted);">TOKEN STREAM</span>
+        </div>
+        <div class="log-body">
+          <ul class="log-list" id="event-log"></ul>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const RULES = [
+        {
+          id: "HW-01",
+          concl: "显卡或显存自检失败",
+          cf: 0.94,
+          prio: 10,
+          pats: [["电源灯","==","亮"], ["风扇","==","转"], ["画面","==","无信号"], ["蜂鸣","==","1长2短"]]
+        },
+        {
+          id: "HW-02",
+          concl: "视频线或内存接触不良",
+          cf: 0.86,
+          prio: 8,
+          pats: [["电源灯","==","亮"], ["风扇","==","转"], ["画面","==","无信号"], ["蜂鸣","==","无"]]
+        },
+        {
+          id: "HW-03",
+          concl: "散热器失效触发热降频",
+          cf: 0.91,
+          prio: 9,
+          pats: [["电源灯","==","亮"], ["风扇","==","转"], ["CPU温度",">=",92]]
+        },
+        {
+          id: "PSU-01",
+          concl: "PSU 电源或开关跳线故障",
+          cf: 0.95,
+          prio: 10,
+          pats: [["电源灯","==","灭"], ["风扇","==","停"]]
+        }
+      ];
+
+      const CANDIDATE_WMES = [
+        { id: "w1", attr: "电源灯", val: "亮", defaultOn: true },
+        { id: "w2", attr: "风扇", val: "转", defaultOn: true },
+        { id: "w3", attr: "画面", val: "无信号", defaultOn: true },
+        { id: "w4", attr: "蜂鸣", val: "1长2短", defaultOn: true },
+        { id: "w5", attr: "蜂鸣", val: "无", defaultOn: false },
+        { id: "w6", attr: "CPU温度", val: 95, defaultOn: false },
+        { id: "w7", attr: "电源灯", val: "灭", defaultOn: false },
+        { id: "w8", attr: "风扇", val: "停", defaultOn: false }
+      ];
+
+      function matchPat(pat, wme) {
+        if (wme.attr !== pat[0]) return false;
+        if (pat[1] === "==") return wme.val === pat[2];
+        if (pat[1] === ">=") return Number(wme.val) >= Number(pat[2]);
+        return false;
+      }
+
+      // Compile Rete Network once (with structural Alpha + Beta prefix sharing!)
+      const alphas = [];
+      const alphaMap = {};
+      const joins = [];
+      const joinMap = {};
+      const terms = [];
+
+      RULES.forEach((r) => {
+        let prevJoinId = "B0";
+        r.pats.forEach((p) => {
+          const sig = p.join("|");
+          if (!alphaMap[sig]) {
+            const aid = "A" + (alphas.length + 1);
+            const node = { id: aid, pat: p, label: p[0] + p[1] + p[2], items: [] };
+            alphas.push(node);
+            alphaMap[sig] = node;
+          }
+          const am = alphaMap[sig];
+          const jkey = prevJoinId + "+" + am.id;
+          if (!joinMap[jkey]) {
+            const jid = "J" + (joins.length + 1);
+            const jnode = { id: jid, left: prevJoinId, alpha: am.id, tokens: [], depth: (prevJoinId === "B0" ? 1 : (joinMapById(prevJoinId).depth + 1)) };
+            joins.push(jnode);
+            joinMap[jkey] = jnode;
+          }
+          prevJoinId = joinMap[jkey].id;
+        });
+        terms.push({ id: "T_" + r.id, rule: r, fromJoin: prevJoinId, active: false });
+      });
+
+      function joinMapById(id) {
+        return joins.find((j) => j.id === id);
+      }
+
+      const activeWmes = new Set();
+      let reteEvals = 0;
+      let naiveEvals = 0;
+      const logs = [];
+
+      function pushLog(msg) {
+        logs.unshift(msg);
+        if (logs.length > 40) logs.pop();
+      }
+
+      function assertWme(w) {
+        if (activeWmes.has(w.id)) return;
+        activeWmes.add(w.id);
+        pushLog("+ASSERT " + w.attr + "=" + w.val);
+        // Rete only tests alpha nodes matching attribute
+        alphas.forEach((a) => {
+          if (a.pat[0] === w.attr) {
+            reteEvals += 1;
+            if (matchPat(a.pat, w) && a.items.indexOf(w.id) === -1) {
+              a.items.push(w.id);
+            }
+          }
+        });
+        recomputeBetaIncremental(true);
+        chargeNaive();
+      }
+
+      function retractWme(w) {
+        if (!activeWmes.has(w.id)) return;
+        activeWmes.delete(w.id);
+        pushLog("-RETRACT " + w.attr + "=" + w.val);
+        alphas.forEach((a) => {
+          const idx = a.items.indexOf(w.id);
+          if (idx !== -1) a.items.splice(idx, 1);
+        });
+        recomputeBetaIncremental(false);
+        chargeNaive();
+      }
+
+      function chargeNaive() {
+        const wcount = Math.max(1, activeWmes.size);
+        RULES.forEach((r) => { naiveEvals += r.pats.length * wcount; });
+      }
+
+      function recomputeBetaIncremental(countJoinEval) {
+        joins.forEach((j) => {
+          const am = alphas.find((a) => a.id === j.alpha);
+          const leftTokens = j.left === "B0" ? [[]] : joinMapById(j.left).tokens;
+          const prevLen = j.tokens.length;
+          const next = [];
+          if (leftTokens.length > 0 && am.items.length > 0) {
+            leftTokens.forEach((lt) => {
+              am.items.forEach((wid) => {
+                next.push(lt.concat([wid]));
+              });
+            });
+            if (countJoinEval && next.length !== prevLen) reteEvals += 1;
+          }
+          j.tokens = next;
+        });
+
+        terms.forEach((t) => {
+          const j = joinMapById(t.fromJoin);
+          const wasActive = t.active;
+          t.active = j.tokens.length > 0;
+          if (!wasActive && t.active) pushLog("  => +AGENDA [" + t.rule.id + "] " + t.rule.concl);
+          if (wasActive && !t.active) pushLog("  => -AGENDA [" + t.rule.id + "] 撤回结论");
+        });
+      }
+
+      function esc(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function renderAll() {
+        const rawPats = RULES.reduce((s, r) => s + r.pats.length, 0);
+        document.getElementById("m-alpha").textContent = rawPats + " → " + alphas.length;
+        document.getElementById("m-beta").textContent = String(joins.length);
+        document.getElementById("m-rete-eval").textContent = String(reteEvals);
+        document.getElementById("m-naive-eval").textContent = String(naiveEvals);
+
+        const activeTerms = terms.filter((t) => t.active).sort((a, b) => b.rule.prio - a.rule.prio);
+        document.getElementById("m-agenda").textContent = String(activeTerms.length);
+
+        const ctrl = document.getElementById("wme-controls");
+        ctrl.innerHTML = "";
+        CANDIDATE_WMES.forEach((w) => {
+          const on = activeWmes.has(w.id);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "wme-btn" + (on ? " is-on" : "");
+          btn.innerHTML =
+            '<span>' + esc(w.attr + " = " + w.val) + '</span>' +
+            '<span class="wme-state">' + (on ? "已断言 (点击撤回)" : "未断言") + '</span>';
+          btn.addEventListener("click", () => {
+            if (on) retractWme(w);
+            else assertWme(w);
+            renderAll();
+          });
+          ctrl.appendChild(btn);
+        });
+
+        const agendaBox = document.getElementById("agenda-box");
+        if (!activeTerms.length) {
+          agendaBox.innerHTML = '<div style="color:var(--text-muted)">当前冲突集为空，断言左侧事实可增量激活规则终端节点。</div>';
+        } else {
+          agendaBox.innerHTML = activeTerms.map((t) =>
+            '<div class="agenda-item">' +
+              '<div><strong class="mono">[' + esc(t.rule.id) + ']</strong> ' + esc(t.rule.concl) + '</div>' +
+              '<span class="mono" style="font-size:12px;">优先级 ' + t.rule.prio + ' · CF ' + (t.rule.cf * 100).toFixed(0) + '%</span>' +
+            '</div>'
+          ).join("");
+        }
+
+        document.getElementById("event-log").innerHTML = logs.map((l) => "<li>" + esc(l) + "</li>").join("");
+        renderSVG();
+      }
+
+      function renderSVG() {
+        const H = Math.max(430, alphas.length * 52 + 30);
+        const rootPos = { x: 54, y: H / 2 };
+        const aPos = {};
+        alphas.forEach((a, idx) => {
+          aPos[a.id] = { x: 230, y: 36 + idx * 50 };
+        });
+        const jPos = {};
+        joins.forEach((j, idx) => {
+          const colX = 415 + (j.depth - 1) * 115;
+          jPos[j.id] = { x: colX, y: 40 + idx * 48 };
+        });
+        const tPos = {};
+        terms.forEach((t, idx) => {
+          tPos[t.id] = { x: 855, y: 68 + idx * 92 };
+        });
+
+        let svg = '<svg class="rete-svg" viewBox="0 0 980 ' + H + '">';
+        // Edges Root -> Alpha
+        alphas.forEach((a) => {
+          const on = a.items.length > 0;
+          const p = aPos[a.id];
+          svg += '<line x1="' + (rootPos.x + 34) + '" y1="' + rootPos.y + '" x2="' + (p.x - 74) + '" y2="' + p.y + '" stroke="' + (on ? "var(--blue)" : "var(--border-strong)") + '" stroke-width="' + (on ? 2 : 1.1) + '"/>';
+        });
+
+        // Edges Alpha/Beta -> Join
+        joins.forEach((j) => {
+          const jp = jPos[j.id];
+          const ap = aPos[j.alpha];
+          const aNode = alphas.find((x) => x.id === j.alpha);
+          const aOn = aNode.items.length > 0;
+          svg += '<line x1="' + (ap.x + 74) + '" y1="' + ap.y + '" x2="' + (jp.x - 36) + '" y2="' + jp.y + '" stroke="' + (aOn ? "var(--blue)" : "var(--border-strong)") + '" stroke-width="' + (aOn ? 1.8 : 1) + '" stroke-dasharray="3,2"/>';
+          if (j.left !== "B0") {
+            const lp = jPos[j.left];
+            const lOn = joinMapById(j.left).tokens.length > 0;
+            svg += '<line x1="' + (lp.x + 36) + '" y1="' + lp.y + '" x2="' + (jp.x - 36) + '" y2="' + jp.y + '" stroke="' + (lOn ? "var(--accent)" : "var(--border-strong)") + '" stroke-width="' + (lOn ? 2.2 : 1.1) + '"/>';
+          }
+        });
+
+        // Edges Join -> Terminal
+        terms.forEach((t) => {
+          const jp = jPos[t.fromJoin];
+          const tp = tPos[t.id];
+          svg += '<line x1="' + (jp.x + 36) + '" y1="' + jp.y + '" x2="' + (tp.x - 86) + '" y2="' + tp.y + '" stroke="' + (t.active ? "var(--ok)" : "var(--border-strong)") + '" stroke-width="' + (t.active ? 2.5 : 1.2) + '"/>';
+        });
+
+        // Root Node
+        svg += '<circle cx="' + rootPos.x + '" cy="' + rootPos.y + '" r="34" fill="var(--raised)" stroke="var(--border-strong)" stroke-width="1.5"/>';
+        svg += '<text x="' + rootPos.x + '" y="' + (rootPos.y + 4) + '" text-anchor="middle" font-family="JetBrains Mono" font-size="12" font-weight="700" fill="var(--text)">WME(' + activeWmes.size + ')</text>';
+
+        // Alpha Nodes
+        alphas.forEach((a) => {
+          const p = aPos[a.id];
+          const on = a.items.length > 0;
+          svg += '<g transform="translate(' + (p.x - 74) + ',' + (p.y - 16) + ')">';
+          svg += '<rect width="148" height="32" rx="7" fill="' + (on ? "var(--blue-soft)" : "var(--bg)") + '" stroke="' + (on ? "var(--blue)" : "var(--border-strong)") + '" stroke-width="1.3"/>';
+          svg += '<text x="74" y="20" text-anchor="middle" font-family="JetBrains Mono" font-size="11.5" fill="var(--text)">α ' + esc(a.label) + ' [' + a.items.length + ']</text>';
+          svg += '</g>';
+        });
+
+        // Beta Join Nodes
+        joins.forEach((j) => {
+          const p = jPos[j.id];
+          const on = j.tokens.length > 0;
+          svg += '<g transform="translate(' + (p.x - 36) + ',' + (p.y - 15) + ')">';
+          svg += '<rect width="72" height="30" rx="15" fill="' + (on ? "var(--accent-soft)" : "var(--bg)") + '" stroke="' + (on ? "var(--accent)" : "var(--border-strong)") + '" stroke-width="1.4"/>';
+          svg += '<text x="36" y="19" text-anchor="middle" font-family="JetBrains Mono" font-size="11.5" font-weight="500" fill="var(--text)">β ' + j.id + ' (' + j.tokens.length + ')</text>';
+          svg += '</g>';
+        });
+
+        // Terminal Nodes
+        terms.forEach((t) => {
+          const p = tPos[t.id];
+          svg += '<g transform="translate(' + (p.x - 86) + ',' + (p.y - 24) + ')">';
+          svg += '<rect width="196" height="48" rx="8" fill="' + (t.active ? "var(--ok-soft)" : "var(--bg)") + '" stroke="' + (t.active ? "var(--ok)" : "var(--border-strong)") + '" stroke-width="1.5"/>';
+          svg += '<text x="98" y="20" text-anchor="middle" font-family="JetBrains Mono" font-size="12" font-weight="700" fill="var(--text)">' + esc(t.rule.id) + (t.active ? " · ACTIVE" : "") + '</text>';
+          svg += '<text x="98" y="37" text-anchor="middle" font-size="11.5" fill="var(--text-sec)">' + esc(t.rule.concl) + '</text>';
+          svg += '</g>';
+        });
+
+        svg += '</svg>';
+        document.getElementById("rete-canvas").innerHTML = svg;
+      }
+
+      document.getElementById("reset-btn").addEventListener("click", () => {
+        CANDIDATE_WMES.forEach((w) => { if (activeWmes.has(w.id)) retractWme(w); });
+        reteEvals = 0;
+        naiveEvals = 0;
+        logs.length = 0;
+        pushLog("RESET 已清空工作记忆与评估计数器");
+        renderAll();
+      });
+
+      const root = document.documentElement;
+      const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      root.setAttribute("data-theme", prefersDark ? "dark" : "light");
+      document.getElementById("theme-btn").addEventListener("click", () => {
+        root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      });
+
+      CANDIDATE_WMES.filter((w) => w.defaultOn).forEach((w) => assertWme(w));
+      renderAll();
+      console.log("SOLCAT RETE VIZ v1.0 // CHARLES FORGY RETE COMPILER");
+    })();
+  </script>
+</body>
+</html>
